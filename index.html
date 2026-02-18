@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GME Notion Chart</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="page">
+    <div class="toolbar" role="group" aria-label="Chart interval selector">
+      <button type="button" class="view-btn" data-interval="1" data-range="" title="1 minute intraday">1m</button>
+      <button type="button" class="view-btn" data-interval="3" data-range="" title="3 minute intraday">3m</button>
+      <button type="button" class="view-btn" data-interval="15" data-range="" title="15 minute intraday">15m</button>
+      <button type="button" class="view-btn" data-interval="D" data-range="" title="Daily candles">Daily</button>
+      <button type="button" class="view-btn" data-interval="M" data-range="" title="Monthly candles">Monthly</button>
+      <button type="button" class="view-btn" data-interval="D" data-range="12M" title="Last 12 months on daily candles">1Y (Daily)</button>
+    </div>
+
+    <section class="chart-shell" aria-label="TradingView chart">
+      <div id="tv-root" class="chart-root"></div>
+    </section>
+  </main>
+
+  <script src="https://s3.tradingview.com/tv.js"></script>
+  <script>
+    (() => {
+      const allowedThemes = new Set(["dark", "light"]);
+      const allowedIntervals = new Set(["1", "3", "15", "D", "M"]);
+      const defaultConfig = {
+        symbol: "NYSE:GME",
+        defaultInterval: "D",
+        theme: "dark",
+        height: 520
+      };
+
+      function parseQuery() {
+        const params = new URLSearchParams(window.location.search);
+        return {
+          symbol: params.get("symbol"),
+          interval: params.get("interval"),
+          theme: params.get("theme"),
+          range: params.get("range")
+        };
+      }
+
+      function normalizeConfig(base, query) {
+        const normalized = { ...base };
+        if (query.symbol) {
+          normalized.symbol = query.symbol;
+        }
+
+        if (query.interval && allowedIntervals.has(query.interval)) {
+          normalized.defaultInterval = query.interval;
+        }
+
+        if (query.theme && allowedThemes.has(query.theme)) {
+          normalized.theme = query.theme;
+        }
+
+        if (!allowedIntervals.has(normalized.defaultInterval)) {
+          normalized.defaultInterval = "D";
+        }
+
+        if (!allowedThemes.has(normalized.theme)) {
+          normalized.theme = "dark";
+        }
+
+        if (!Number.isFinite(Number(normalized.height))) {
+          normalized.height = 520;
+        }
+
+        normalized.height = Number(normalized.height);
+        return normalized;
+      }
+
+      function findPresetButton(interval, explicitRange) {
+        const buttons = Array.from(document.querySelectorAll(".view-btn"));
+        return buttons.find((button) => {
+          const bInterval = button.dataset.interval || "";
+          const bRange = button.dataset.range || "";
+          if (explicitRange) {
+            return bInterval === interval && bRange === explicitRange;
+          }
+          return bInterval === interval && bRange === "";
+        });
+      }
+
+      function markActive(interval, range) {
+        const buttons = document.querySelectorAll(".view-btn");
+        buttons.forEach((button) => button.classList.remove("active"));
+
+        const match = findPresetButton(interval, range) || findPresetButton(interval, "");
+        if (match) {
+          match.classList.add("active");
+        }
+      }
+
+      function updateQuery(symbol, interval, theme, range) {
+        const url = new URL(window.location.href);
+        url.searchParams.set("symbol", symbol);
+        url.searchParams.set("interval", interval);
+        url.searchParams.set("theme", theme);
+        if (range) {
+          url.searchParams.set("range", range);
+        } else {
+          url.searchParams.delete("range");
+        }
+        window.history.replaceState({}, "", url.toString());
+      }
+
+      function renderWidget(state) {
+        const root = document.getElementById("tv-root");
+        root.innerHTML = "";
+
+        const container = document.createElement("div");
+        const containerId = `tv-chart-${Date.now()}`;
+        container.id = containerId;
+        container.className = "tv-chart-container";
+        root.appendChild(container);
+
+        if (!window.TradingView || typeof window.TradingView.widget !== "function") {
+          root.innerHTML = "<p class=\"error\">TradingView failed to load. Please refresh the page.</p>";
+          return;
+        }
+
+        const options = {
+          autosize: true,
+          symbol: state.symbol,
+          interval: state.interval,
+          timezone: "Etc/UTC",
+          theme: state.theme,
+          style: "1",
+          locale: "en",
+          hide_top_toolbar: true,
+          hide_legend: false,
+          withdateranges: true,
+          allow_symbol_change: false,
+          details: false,
+          hotlist: false,
+          calendar: false,
+          studies_overrides: {
+            "volume.volume.color.0": "#ef5350",
+            "volume.volume.color.1": "#26a69a"
+          },
+          width: "100%",
+          height: state.height,
+          container_id: containerId
+        };
+
+        if (state.range) {
+          options.range = state.range;
+        }
+
+        const preferredStudies = [
+          { id: "Volume@tv-basicstudies" },
+          { id: "MASimple@tv-basicstudies", inputs: { length: 20 } },
+          { id: "MASimple@tv-basicstudies", inputs: { length: 50 } },
+          { id: "MASimple@tv-basicstudies", inputs: { length: 200 } }
+        ];
+
+        const fallbackStudies = [
+          "Volume@tv-basicstudies",
+          "MASimple@tv-basicstudies",
+          "MASimple@tv-basicstudies",
+          "MASimple@tv-basicstudies"
+        ];
+
+        try {
+          new window.TradingView.widget({ ...options, studies: preferredStudies });
+        } catch (error) {
+          console.warn("Study input configuration not fully supported, using fallback studies:", error);
+          new window.TradingView.widget({ ...options, studies: fallbackStudies });
+        }
+      }
+
+      async function loadConfig() {
+        try {
+          const response = await fetch("./config.json", { cache: "no-store" });
+          if (!response.ok) {
+            throw new Error(`Unable to load config.json (${response.status})`);
+          }
+          const cfg = await response.json();
+          return { ...defaultConfig, ...cfg };
+        } catch (error) {
+          console.warn("Falling back to internal defaults:", error);
+          return defaultConfig;
+        }
+      }
+
+      function wireButtons(state) {
+        const buttons = document.querySelectorAll(".view-btn");
+        buttons.forEach((button) => {
+          button.addEventListener("click", () => {
+            const interval = button.dataset.interval;
+            const range = button.dataset.range || "";
+
+            if (!allowedIntervals.has(interval)) {
+              return;
+            }
+
+            state.interval = interval;
+            state.range = range;
+            markActive(interval, range);
+            updateQuery(state.symbol, state.interval, state.theme, state.range);
+            renderWidget(state);
+          });
+        });
+      }
+
+      async function init() {
+        const query = parseQuery();
+        const cfg = normalizeConfig(await loadConfig(), query);
+
+        const state = {
+          symbol: cfg.symbol,
+          theme: cfg.theme,
+          height: cfg.height,
+          interval: cfg.defaultInterval,
+          range: query.range || ""
+        };
+
+        document.documentElement.dataset.theme = state.theme;
+
+        markActive(state.interval, state.range);
+        updateQuery(state.symbol, state.interval, state.theme, state.range);
+        wireButtons(state);
+        renderWidget(state);
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
